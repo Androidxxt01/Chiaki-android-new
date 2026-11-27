@@ -72,6 +72,19 @@ static jobject get_kotlin_global_object(JNIEnv *env, const char *id)
 	return r;
 }
 
+static jfieldID jni_get_field_id(JNIEnv *env, jclass cls, const char *name, const char *sig)
+{
+	if(!cls)
+		return NULL;
+	jfieldID field = E->GetFieldID(env, cls, name, sig);
+	if(E->ExceptionCheck(env))
+	{
+		E->ExceptionClear(env);
+		return NULL;
+	}
+	return field;
+}
+
 static ChiakiLog global_log;
 JavaVM *global_vm;
 
@@ -209,29 +222,161 @@ static void android_chiaki_event_cb(ChiakiEvent *event, void *user)
 JNIEXPORT void JNICALL JNI_FCN(sessionCreate)(JNIEnv *env, jobject obj, jobject result, jobject connect_info_obj, jstring log_file_str, jboolean log_verbose, jobject java_session)
 {
 	AndroidChiakiSession *session = NULL;
-	ChiakiLog *log = malloc(sizeof(ChiakiLog));
+	ChiakiLog *log = NULL;
+	ChiakiErrorCode err = CHIAKI_ERR_SUCCESS;
+	char *host_str = NULL;
+	const char *failure = NULL;
+	jsize host_len = 0;
+	ChiakiConnectInfo connect_info;
+	memset(&connect_info, 0, sizeof(connect_info));
+	memset(&connect_info.video_profile, 0, sizeof(connect_info.video_profile));
+
+	if(!result || !connect_info_obj || !java_session)
+	{
+		CHIAKI_LOGE(&global_log, "sessionCreate: null result, connect info or session");
+		return;
+	}
+
+	jclass result_class = E->GetObjectClass(env, result);
+	if(!result_class)
+	{
+		CHIAKI_LOGE(&global_log, "sessionCreate: could not get result class");
+		return;
+	}
+
+	log = malloc(sizeof(*log));
+	if(!log)
+	{
+		CHIAKI_LOGE(&global_log, "sessionCreate: out of memory");
+		err = CHIAKI_ERR_MEMORY;
+		goto beach;
+	}
 	const char *log_file = log_file_str ? E->GetStringUTFChars(env, log_file_str, NULL) : NULL;
 	android_chiaki_file_log_init(log, log_verbose ? CHIAKI_LOG_ALL : (CHIAKI_LOG_ALL & ~CHIAKI_LOG_VERBOSE), log_file);
 	if(log_file)
 		E->ReleaseStringUTFChars(env, log_file_str, log_file);
 
-	ChiakiErrorCode err = CHIAKI_ERR_SUCCESS;
-	char *host_str = NULL;
-
-	jclass result_class = E->GetObjectClass(env, result);
-
 	jclass connect_info_class = E->GetObjectClass(env, connect_info_obj);
-	jboolean ps5 = E->GetBooleanField(env, connect_info_obj, E->GetFieldID(env, connect_info_class, "ps5", "Z"));
-	jstring host_string = E->GetObjectField(env, connect_info_obj, E->GetFieldID(env, connect_info_class, "host", "Ljava/lang/String;"));
-	jbyteArray regist_key_array = E->GetObjectField(env, connect_info_obj, E->GetFieldID(env, connect_info_class, "registKey", "[B"));
-	jbyteArray morning_array = E->GetObjectField(env, connect_info_obj, E->GetFieldID(env, connect_info_class, "morning", "[B"));
-	jobject connect_video_profile_obj = E->GetObjectField(env, connect_info_obj, E->GetFieldID(env, connect_info_class, "videoProfile", "L"BASE_PACKAGE"/ConnectVideoProfile;"));
-	jclass connect_video_profile_class = E->GetObjectClass(env, connect_video_profile_obj);
+	jfieldID ps5_field = jni_get_field_id(env, connect_info_class, "ps5", "Z");
+	jfieldID host_field = jni_get_field_id(env, connect_info_class, "host", "Ljava/lang/String;");
+	jfieldID regist_key_field = jni_get_field_id(env, connect_info_class, "registKey", "[B");
+	jfieldID morning_field = jni_get_field_id(env, connect_info_class, "morning", "[B");
+	jfieldID video_profile_field = jni_get_field_id(env, connect_info_class, "videoProfile", "L"BASE_PACKAGE"/ConnectVideoProfile;");
+	if(!ps5_field || !host_field || !regist_key_field || !morning_field || !video_profile_field)
+	{
+		failure = "missing ConnectInfo field";
+		goto validation_failed;
+	}
 
-	ChiakiConnectInfo connect_info = { 0 };
-	connect_info.ps5 = ps5;
+	connect_info.ps5 = E->GetBooleanField(env, connect_info_obj, ps5_field);
+	jstring host_string = E->GetObjectField(env, connect_info_obj, host_field);
+	jbyteArray regist_key_array = E->GetObjectField(env, connect_info_obj, regist_key_field);
+	jbyteArray morning_array = E->GetObjectField(env, connect_info_obj, morning_field);
+	jobject connect_video_profile_obj = E->GetObjectField(env, connect_info_obj, video_profile_field);
+	if(E->ExceptionCheck(env))
+	{
+		E->ExceptionClear(env);
+		failure = "could not read ConnectInfo fields";
+		goto validation_failed;
+	}
+
+	if(!host_string)
+		failure = "null host";
+	else if(!regist_key_array)
+		failure = "null regist key";
+	else if(!morning_array)
+		failure = "null morning";
+	else if(!connect_video_profile_obj)
+		failure = "null video profile";
+	else
+	{
+		host_len = E->GetStringUTFLength(env, host_string);
+		if(E->ExceptionCheck(env))
+		{
+			E->ExceptionClear(env);
+			failure = "could not read host";
+		}
+		else if(host_len <= 0 || host_len > 253)
+			failure = "invalid host length";
+		else if(E->GetArrayLength(env, regist_key_array) != sizeof(connect_info.regist_key))
+			failure = "invalid regist key length";
+		else if(E->GetArrayLength(env, morning_array) != sizeof(connect_info.morning))
+			failure = "invalid morning length";
+	}
+
+	if(!failure)
+	{
+		jclass profile_class = E->GetObjectClass(env, connect_video_profile_obj);
+		jfieldID width_field = jni_get_field_id(env, profile_class, "width", "I");
+		jfieldID height_field = jni_get_field_id(env, profile_class, "height", "I");
+		jfieldID fps_field = jni_get_field_id(env, profile_class, "maxFPS", "I");
+		jfieldID bitrate_field = jni_get_field_id(env, profile_class, "bitrate", "I");
+		jfieldID codec_field = jni_get_field_id(env, profile_class, "codec", "L"BASE_PACKAGE"/Codec;");
+		if(!width_field || !height_field || !fps_field || !bitrate_field || !codec_field)
+			failure = "missing video profile field";
+		else
+		{
+			connect_info.video_profile.width = (unsigned int)E->GetIntField(env, connect_video_profile_obj, width_field);
+			connect_info.video_profile.height = (unsigned int)E->GetIntField(env, connect_video_profile_obj, height_field);
+			connect_info.video_profile.max_fps = (unsigned int)E->GetIntField(env, connect_video_profile_obj, fps_field);
+			connect_info.video_profile.bitrate = (unsigned int)E->GetIntField(env, connect_video_profile_obj, bitrate_field);
+			jobject codec_obj = E->GetObjectField(env, connect_video_profile_obj, codec_field);
+			if(!codec_obj)
+				failure = "null codec";
+			else
+			{
+				jclass codec_class = E->GetObjectClass(env, codec_obj);
+				jfieldID codec_value_field = jni_get_field_id(env, codec_class, "value", "I");
+				if(!codec_value_field)
+					failure = "missing codec value";
+				else
+				{
+					jint codec_value = E->GetIntField(env, codec_obj, codec_value_field);
+					if(codec_value < CHIAKI_CODEC_H264 || codec_value > CHIAKI_CODEC_H265_HDR)
+						failure = "invalid codec";
+					else
+						connect_info.video_profile.codec = (ChiakiCodec)codec_value;
+				}
+			}
+		}
+		if(E->ExceptionCheck(env))
+		{
+			E->ExceptionClear(env);
+			if(!failure)
+				failure = "invalid video profile";
+		}
+	}
+
+	if(!failure &&
+			(connect_info.video_profile.width < 16 || connect_info.video_profile.width > 3840 ||
+			 connect_info.video_profile.height < 16 || connect_info.video_profile.height > 2160 ||
+			 (connect_info.video_profile.max_fps != 30 && connect_info.video_profile.max_fps != 60) ||
+			 connect_info.video_profile.bitrate < 2000 || connect_info.video_profile.bitrate > 50000))
+		failure = "invalid video profile values";
+
+	if(failure)
+		goto validation_failed;
 
 	const char *str_borrow = E->GetStringUTFChars(env, host_string, NULL);
+	if(E->ExceptionCheck(env))
+	{
+		E->ExceptionClear(env);
+		if(str_borrow)
+			E->ReleaseStringUTFChars(env, host_string, str_borrow);
+		failure = "could not copy host";
+		goto validation_failed;
+	}
+	if(!str_borrow)
+	{
+		failure = "could not copy host";
+		goto validation_failed;
+	}
+	if(strlen(str_borrow) != (size_t)host_len)
+	{
+		E->ReleaseStringUTFChars(env, host_string, str_borrow);
+		failure = "invalid host string";
+		goto validation_failed;
+	}
 	connect_info.host = host_str = strdup(str_borrow);
 	E->ReleaseStringUTFChars(env, host_string, str_borrow);
 	if(!connect_info.host)
@@ -240,35 +385,47 @@ JNIEXPORT void JNICALL JNI_FCN(sessionCreate)(JNIEnv *env, jobject obj, jobject 
 		goto beach;
 	}
 
-	if(E->GetArrayLength(env, regist_key_array) != sizeof(connect_info.regist_key))
-	{
-		CHIAKI_LOGE(log, "Regist Key passed from Java has invalid length");
-		err = CHIAKI_ERR_INVALID_DATA;
-		goto beach;
-	}
 	jbyte *bytes = E->GetByteArrayElements(env, regist_key_array, NULL);
+	if(E->ExceptionCheck(env))
+	{
+		E->ExceptionClear(env);
+		if(bytes)
+			E->ReleaseByteArrayElements(env, regist_key_array, bytes, JNI_ABORT);
+		failure = "could not copy regist key";
+		goto validation_failed;
+	}
+	if(!bytes)
+	{
+		failure = "could not copy regist key";
+		goto validation_failed;
+	}
 	memcpy(connect_info.regist_key, bytes, sizeof(connect_info.regist_key));
 	E->ReleaseByteArrayElements(env, regist_key_array, bytes, JNI_ABORT);
 
-	if(E->GetArrayLength(env, morning_array) != sizeof(connect_info.morning))
-	{
-		CHIAKI_LOGE(log, "Morning passed from Java has invalid length");
-		err = CHIAKI_ERR_INVALID_DATA;
-		goto beach;
-	}
 	bytes = E->GetByteArrayElements(env, morning_array, NULL);
+	if(E->ExceptionCheck(env))
+	{
+		E->ExceptionClear(env);
+		if(bytes)
+			E->ReleaseByteArrayElements(env, morning_array, bytes, JNI_ABORT);
+		failure = "could not copy morning";
+		goto validation_failed;
+	}
+	if(!bytes)
+	{
+		failure = "could not copy morning";
+		goto validation_failed;
+	}
 	memcpy(connect_info.morning, bytes, sizeof(connect_info.morning));
 	E->ReleaseByteArrayElements(env, morning_array, bytes, JNI_ABORT);
 
-	connect_info.video_profile.width = (unsigned int)E->GetIntField(env, connect_video_profile_obj, E->GetFieldID(env, connect_video_profile_class, "width", "I"));
-	connect_info.video_profile.height = (unsigned int)E->GetIntField(env, connect_video_profile_obj, E->GetFieldID(env, connect_video_profile_class, "height", "I"));
-	connect_info.video_profile.max_fps = (unsigned int)E->GetIntField(env, connect_video_profile_obj, E->GetFieldID(env, connect_video_profile_class, "maxFPS", "I"));
-	connect_info.video_profile.bitrate = (unsigned int)E->GetIntField(env, connect_video_profile_obj, E->GetFieldID(env, connect_video_profile_class, "bitrate", "I"));
-
-	jobject codec_obj = E->GetObjectField(env, connect_video_profile_obj, E->GetFieldID(env, connect_video_profile_class, "codec", "L"BASE_PACKAGE"/Codec;"));
-	jclass codec_class = E->GetObjectClass(env, codec_obj);
-	jint target_value = E->GetIntField(env, codec_obj, E->GetFieldID(env, codec_class, "value", "I"));
-	connect_info.video_profile.codec = (ChiakiCodec)target_value;
+validation_failed:
+	if(failure)
+	{
+		CHIAKI_LOGE(log, "sessionCreate: %s", failure);
+		err = CHIAKI_ERR_INVALID_DATA;
+		goto beach;
+	}
 
 	connect_info.video_profile_auto_downgrade = true;
 
@@ -361,8 +518,12 @@ beach:
 	}
 
 	free(host_str);
-	E->SetIntField(env, result, E->GetFieldID(env, result_class, "errorCode", "I"), (jint)err);
-	E->SetLongField(env, result, E->GetFieldID(env, result_class, "ptr", "J"), (jlong)session);
+	jfieldID error_field = jni_get_field_id(env, result_class, "errorCode", "I");
+	jfieldID ptr_field = jni_get_field_id(env, result_class, "ptr", "J");
+	if(error_field)
+		E->SetIntField(env, result, error_field, (jint)err);
+	if(ptr_field)
+		E->SetLongField(env, result, ptr_field, (jlong)session);
 }
 
 JNIEXPORT void JNICALL JNI_FCN(sessionFree)(JNIEnv *env, jobject obj, jlong ptr)

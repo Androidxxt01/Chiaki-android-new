@@ -49,79 +49,114 @@ class Preferences(context: Context)
 		val codecAll = Codec.values()
 	}
 
-	private val sharedPreferences = PreferenceManager.getDefaultSharedPreferences(context)
+	private val appContext = context.applicationContext
+
+	init
+	{
+		SavedDataValidator.initialize(appContext)
+	}
+
+	private val sharedPreferences: SharedPreferences = try
+	{
+		PreferenceManager.getDefaultSharedPreferences(appContext)
+	}
+	catch(e: Exception)
+	{
+		SavedDataValidator.logFailure("preferences.open", "fallback to private prefs")
+		SavedDataValidator.warn()
+		appContext.getSharedPreferences("chiaki_preferences_fallback", Context.MODE_PRIVATE)
+	}
+
+	private fun <T> safeRead(key: String, default: T, read: () -> T): T =
+		try
+		{
+			read()
+		}
+		catch(e: Exception)
+		{
+			try { sharedPreferences.edit().remove(key).apply() } catch(_: Exception) {}
+			SavedDataValidator.logFailure("preferences.$key", "read failed")
+			SavedDataValidator.warn()
+			default
+		}
+
 	private val sharedPreferenceChangeListener = SharedPreferences.OnSharedPreferenceChangeListener { _, key ->
 		when(key)
 		{
 			resolutionKey -> _bitrateAutoFlow.value = bitrateAuto
 		}
-	}.also { sharedPreferences.registerOnSharedPreferenceChangeListener(it) }
+	}.also {
+		try { sharedPreferences.registerOnSharedPreferenceChangeListener(it) } catch(_: Exception) {}
+	}
 
-	private val resources = context.resources
+	private val resources = appContext.resources
 
 	val discoveryEnabledKey get() = resources.getString(R.string.preferences_discovery_enabled_key)
 	var discoveryEnabled
-		get() = sharedPreferences.getBoolean(discoveryEnabledKey, true)
+		get() = safeRead(discoveryEnabledKey, true) { sharedPreferences.getBoolean(discoveryEnabledKey, true) }
 		set(value) { sharedPreferences.edit().putBoolean(discoveryEnabledKey, value).apply() }
 
 	val onScreenControlsEnabledKey get() = resources.getString(R.string.preferences_on_screen_controls_enabled_key)
 	var onScreenControlsEnabled
-		get() = sharedPreferences.getBoolean(onScreenControlsEnabledKey, true)
+		get() = safeRead(onScreenControlsEnabledKey, true) { sharedPreferences.getBoolean(onScreenControlsEnabledKey, true) }
 		set(value) { sharedPreferences.edit().putBoolean(onScreenControlsEnabledKey, value).apply() }
 
 	val onScreenControlsGamepadModeKey get() = resources.getString(R.string.preferences_on_screen_controls_gamepad_mode_key)
 	var onScreenControlsGamepadMode: String
-		get() = sharedPreferences.getString(onScreenControlsGamepadModeKey, "always") ?: "always"
+		get() = safeRead(onScreenControlsGamepadModeKey, "always") {
+			sharedPreferences.getString(onScreenControlsGamepadModeKey, "always") ?: "always"
+		}
 		set(value) { sharedPreferences.edit().putString(onScreenControlsGamepadModeKey, value).apply() }
 
 	val touchpadOnlyEnabledKey get() = resources.getString(R.string.preferences_touchpad_only_enabled_key)
 	var touchpadOnlyEnabled
-		get() = sharedPreferences.getBoolean(touchpadOnlyEnabledKey, false)
+		get() = safeRead(touchpadOnlyEnabledKey, false) { sharedPreferences.getBoolean(touchpadOnlyEnabledKey, false) }
 		set(value) { sharedPreferences.edit().putBoolean(touchpadOnlyEnabledKey, value).apply() }
 
 	val rumbleEnabledKey get() = resources.getString(R.string.preferences_rumble_enabled_key)
 	var rumbleEnabled
-		get() = sharedPreferences.getBoolean(rumbleEnabledKey, true)
+		get() = safeRead(rumbleEnabledKey, true) { sharedPreferences.getBoolean(rumbleEnabledKey, true) }
 		set(value) { sharedPreferences.edit().putBoolean(rumbleEnabledKey, value).apply() }
 
 	val motionEnabledKey get() = resources.getString(R.string.preferences_motion_enabled_key)
 	var motionEnabled
-		get() = sharedPreferences.getBoolean(motionEnabledKey, true)
+		get() = safeRead(motionEnabledKey, true) { sharedPreferences.getBoolean(motionEnabledKey, true) }
 		set(value) { sharedPreferences.edit().putBoolean(motionEnabledKey, value).apply() }
 
 	val buttonHapticEnabledKey get() = resources.getString(R.string.preferences_button_haptic_enabled_key)
 	var buttonHapticEnabled
-		get() = sharedPreferences.getBoolean(buttonHapticEnabledKey, true)
+		get() = safeRead(buttonHapticEnabledKey, true) { sharedPreferences.getBoolean(buttonHapticEnabledKey, true) }
 		set(value) { sharedPreferences.edit().putBoolean(buttonHapticEnabledKey, value).apply() }
 
 	val logVerboseKey get() = resources.getString(R.string.preferences_log_verbose_key)
 	var logVerbose
-		get() = sharedPreferences.getBoolean(logVerboseKey, false)
+		get() = safeRead(logVerboseKey, false) { sharedPreferences.getBoolean(logVerboseKey, false) }
 		set(value) { sharedPreferences.edit().putBoolean(logVerboseKey, value).apply() }
 
 	val swapCrossMoonKey get() = resources.getString(R.string.preferences_swap_cross_moon_key)
 	var swapCrossMoon
-		get() = sharedPreferences.getBoolean(swapCrossMoonKey, false)
+		get() = safeRead(swapCrossMoonKey, false) { sharedPreferences.getBoolean(swapCrossMoonKey, false) }
 		set(value) { sharedPreferences.edit().putBoolean(swapCrossMoonKey, value).apply() }
 
 	val resolutionKey get() = resources.getString(R.string.preferences_resolution_key)
 	var resolution
-		get() = sharedPreferences.getString(resolutionKey, resolutionDefault.value)?.let { value ->
-			Resolution.values().firstOrNull { it.value == value }
-		} ?: resolutionDefault
+		get() = safeRead(resolutionKey, resolutionDefault.value) {
+			sharedPreferences.getString(resolutionKey, resolutionDefault.value) ?: resolutionDefault.value
+		}.let { value -> Resolution.values().firstOrNull { it.value == value } ?: resolutionDefault }
 		set(value) { sharedPreferences.edit().putString(resolutionKey, value.value).apply() }
 
 	val fpsKey get() = resources.getString(R.string.preferences_fps_key)
 	var fps
-		get() = sharedPreferences.getString(fpsKey, fpsDefault.value)?.let { value ->
-			FPS.values().firstOrNull { it.value == value }
-		}  ?: fpsDefault
+		get() = safeRead(fpsKey, fpsDefault.value) {
+			sharedPreferences.getString(fpsKey, fpsDefault.value) ?: fpsDefault.value
+		}.let { value -> FPS.values().firstOrNull { it.value == value } ?: fpsDefault }
 		set(value) { sharedPreferences.edit().putString(fpsKey, value.value).apply() }
 
 	fun validateBitrate(bitrate: Int) = max(2000, min(50000, bitrate))
 	val bitrateKey get() = resources.getString(R.string.preferences_bitrate_key)
 	var bitrate
-		get() = sharedPreferences.getInt(bitrateKey, 0).let { if(it == 0) null else validateBitrate(it) }
+		get() = safeRead(bitrateKey, 0) { sharedPreferences.getInt(bitrateKey, 0) }
+			.let { if(it == 0) null else validateBitrate(it) }
 		set(value) { sharedPreferences.edit().putInt(bitrateKey, if(value != null) validateBitrate(value) else 0).apply() }
 	val bitrateAuto get() = videoProfileDefaultBitrate.bitrate
 	private val _bitrateAutoFlow by lazy { MutableStateFlow(bitrateAuto) }
@@ -129,9 +164,9 @@ class Preferences(context: Context)
 
 	val codecKey get() = resources.getString(R.string.preferences_codec_key)
 	var codec
-		get() = sharedPreferences.getString(codecKey, codecDefault.value)?.let { value ->
-			Codec.values().firstOrNull { it.value == value }
-		}  ?: codecDefault
+		get() = safeRead(codecKey, codecDefault.value) {
+			sharedPreferences.getString(codecKey, codecDefault.value) ?: codecDefault.value
+		}.let { value -> Codec.values().firstOrNull { it.value == value } ?: codecDefault }
 		set(value) { sharedPreferences.edit().putString(codecKey, value.value).apply() }
 
 	private val videoProfileDefaultBitrate get() = ConnectVideoProfile.preset(resolution.preset, fps.preset, codec.codec)
@@ -141,5 +176,41 @@ class Preferences(context: Context)
 			it
 		else
 			it.copy(bitrate = bitrate)
+	}
+
+	/** Returns the keys of invalid stored values; each of them is removed. */
+	fun validateStoredValues(): List<String>
+	{
+		val issues = mutableListOf<String>()
+
+		val resolution = safeRead(resolutionKey, null as String?) { sharedPreferences.getString(resolutionKey, null) }
+		if(resolution != null && Resolution.values().none { it.value == resolution })
+			invalidate(resolutionKey, issues)
+
+		val fps = safeRead(fpsKey, null as String?) { sharedPreferences.getString(fpsKey, null) }
+		if(fps != null && FPS.values().none { it.value == fps })
+			invalidate(fpsKey, issues)
+
+		val codec = safeRead(codecKey, null as String?) { sharedPreferences.getString(codecKey, null) }
+		if(codec != null && Codec.values().none { it.value == codec })
+			invalidate(codecKey, issues)
+
+		val bitrate = safeRead(bitrateKey, 0) { sharedPreferences.getInt(bitrateKey, 0) }
+		if(bitrate != 0 && bitrate !in 2000..50000)
+			invalidate(bitrateKey, issues)
+
+		val mode = safeRead(onScreenControlsGamepadModeKey, null as String?) {
+			sharedPreferences.getString(onScreenControlsGamepadModeKey, null)
+		}
+		if(mode != null && mode !in setOf("always", "hide", "dim"))
+			invalidate(onScreenControlsGamepadModeKey, issues)
+
+		return issues
+	}
+
+	private fun invalidate(key: String, issues: MutableList<String>)
+	{
+		try { sharedPreferences.edit().remove(key).apply() } catch(_: Exception) {}
+		issues += "preferences.$key"
 	}
 }

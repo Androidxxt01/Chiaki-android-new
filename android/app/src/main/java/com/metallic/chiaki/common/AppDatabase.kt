@@ -7,6 +7,8 @@ import androidx.room.*
 import androidx.room.migration.Migration
 import androidx.sqlite.db.SupportSQLiteDatabase
 import com.metallic.chiaki.lib.Target
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.catch
 
 @Database(
 	version = 2,
@@ -35,6 +37,7 @@ val MIGRATION_1_2 = object : Migration(1, 2)
 private var database: AppDatabase? = null
 fun getDatabase(context: Context): AppDatabase
 {
+	SavedDataValidator.initialize(context)
 	val currentDb = database
 	if(currentDb != null)
 		return currentDb
@@ -46,6 +49,25 @@ fun getDatabase(context: Context): AppDatabase
 		.build()
 	database = db
 	return db
+}
+
+/** Room reads must never take down the app; log and fall back to the caller's default. */
+suspend fun <T> AppDatabase.safeDbCall(label: String, default: T, block: suspend () -> T): T =
+	try
+	{
+		block()
+	}
+	catch(_: Exception)
+	{
+		SavedDataValidator.logFailure(label, "read failed")
+		SavedDataValidator.warn()
+		default
+	}
+
+fun <T> Flow<T>.safeDbFlow(label: String, default: T): Flow<T> = catch { _ ->
+	SavedDataValidator.logFailure(label, "read failed")
+	SavedDataValidator.warn()
+	emit(default)
 }
 
 private class Converters

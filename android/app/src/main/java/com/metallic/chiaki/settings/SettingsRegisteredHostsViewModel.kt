@@ -7,13 +7,14 @@ import androidx.lifecycle.asLiveData
 import androidx.lifecycle.viewModelScope
 import com.metallic.chiaki.common.AppDatabase
 import com.metallic.chiaki.common.RegisteredHost
+import com.metallic.chiaki.common.safeDbFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 
 class SettingsRegisteredHostsViewModel(val database: AppDatabase): ViewModel()
 {
 	val registeredHosts by lazy {
-		database.registeredHostDao().getAll().asLiveData()
+		database.registeredHostDao().getAll().safeDbFlow("registered_host.getAll", emptyList<RegisteredHost>()).asLiveData()
 	}
 
 	fun deleteHost(host: RegisteredHost)

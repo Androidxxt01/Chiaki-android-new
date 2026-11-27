@@ -2,7 +2,6 @@
 
 package com.metallic.chiaki.manualconsole
 
-import android.util.Log
 import androidx.lifecycle.LiveData
 import androidx.lifecycle.MutableLiveData
 import androidx.lifecycle.ViewModel
@@ -10,7 +9,10 @@ import androidx.lifecycle.asLiveData
 import androidx.lifecycle.viewModelScope
 import com.metallic.chiaki.common.AppDatabase
 import com.metallic.chiaki.common.ManualHost
+import com.metallic.chiaki.common.ManualHostAndRegisteredHost
 import com.metallic.chiaki.common.RegisteredHost
+import com.metallic.chiaki.common.safeDbCall
+import com.metallic.chiaki.common.safeDbFlow
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.onEach
@@ -21,6 +23,7 @@ class EditManualConsoleViewModel(val database: AppDatabase, manualHostId: Long?)
 {
 	val registeredHosts by lazy {
 		database.registeredHostDao().getAll()
+			.safeDbFlow("registered_host.getAll", emptyList<RegisteredHost>())
 			.onEach { hosts ->
 				val selectedHost = selectedRegisteredHost.value
 				if(selectedHost != null)
@@ -35,15 +38,14 @@ class EditManualConsoleViewModel(val database: AppDatabase, manualHostId: Long?)
 		{
 			val liveData = MutableLiveData<ManualHost>()
 			viewModelScope.launch(Dispatchers.IO) {
-				try {
-					val result = database.manualHostDao().getByIdWithRegisteredHost(manualHostId)
+				val result = database.safeDbCall("manual_host.getById", null as ManualHostAndRegisteredHost?) {
+					database.manualHostDao().getByIdWithRegisteredHost(manualHostId)
+				}
+				if(result != null)
 					withContext(Dispatchers.Main) {
 						selectedRegisteredHost.value = result.registeredHost
 						liveData.value = result.manualHost
 					}
-				} catch(e: Exception) {
-					Log.e("EditManualConsole", "Failed to fetch existing manual host", e)
-				}
 			}
 			liveData
 		}

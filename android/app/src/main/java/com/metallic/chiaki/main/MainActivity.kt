@@ -12,6 +12,7 @@ import androidx.activity.addCallback
 import androidx.appcompat.app.AppCompatActivity
 import androidx.lifecycle.Observer
 import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.LinearLayoutManager
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.metallic.chiaki.R
@@ -22,9 +23,13 @@ import com.metallic.chiaki.databinding.ActivityMainBinding
 import com.metallic.chiaki.lib.ConnectInfo
 import com.metallic.chiaki.lib.DiscoveryHost
 import com.metallic.chiaki.manualconsole.EditManualConsoleActivity
+import com.metallic.chiaki.regist.PsnAccount
 import com.metallic.chiaki.regist.RegistActivity
 import com.metallic.chiaki.settings.SettingsActivity
 import com.metallic.chiaki.stream.StreamActivity
+import com.metallic.chiaki.touchcontrols.ControlLayoutStore
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 
 class MainActivity : AppCompatActivity()
 {
@@ -36,6 +41,7 @@ class MainActivity : AppCompatActivity()
 	override fun onCreate(savedInstanceState: Bundle?)
 	{
 		super.onCreate(savedInstanceState)
+		SavedDataValidator.initialize(applicationContext)
 		binding = ActivityMainBinding.inflate(layoutInflater)
 		setContentView(binding.root)
 
@@ -59,6 +65,10 @@ class MainActivity : AppCompatActivity()
 
 		viewModel = ViewModelProvider(this, viewModelFactory { MainViewModel(getDatabase(this), Preferences(this)) })
 			.get(MainViewModel::class.java)
+
+		lifecycleScope.launch(Dispatchers.IO) {
+			SavedDataValidator.validateOnStartup(this@MainActivity.applicationContext, viewModel.database, viewModel.preferences)
+		}
 
 		val recyclerViewAdapter = DisplayHostRecyclerViewAdapter(this::hostTriggered, this::wakeupHost, this::editHost, this::deleteHost)
 		binding.hostsRecyclerView.adapter = recyclerViewAdapter
@@ -174,51 +184,107 @@ class MainActivity : AppCompatActivity()
 		}
 	}
 
+	private fun startRegistration(host: DisplayHost)
+	{
+		Intent(this, RegistActivity::class.java).let {
+			it.putExtra(RegistActivity.EXTRA_HOST, host.host)
+			it.putExtra(RegistActivity.EXTRA_BROADCAST, false)
+			if(host is ManualDisplayHost)
+				it.putExtra(RegistActivity.EXTRA_ASSIGN_MANUAL_HOST_ID, host.manualHost.id)
+			startActivity(it)
+		}
+	}
+
+	private fun invalidVideoProfile(): String? =
+		if(SavedDataValidator.validVideoProfile(Preferences(this).videoProfile))
+			null
+		else
+			"preferences.videoProfile".also {
+				SavedDataValidator.logFailure(it)
+				SavedDataValidator.warn()
+			}
+
+	/** Corrupt registration data is removed; it is never handed to the native code. */
+	private fun invalidStoredHost(host: DisplayHost): String?
+	{
+		val registeredHost = host.registeredHost
+		val issue = when
+		{
+			!SavedDataValidator.validHost(host.host) -> "display_host.host"
+			registeredHost != null -> SavedDataValidator.registrationIssue(registeredHost)
+			else -> null
+		}
+		if(issue != null)
+		{
+			SavedDataValidator.logFailure(issue)
+			SavedDataValidator.warn()
+			if(registeredHost != null)
+				lifecycleScope.launch(Dispatchers.IO) {
+					val db = getDatabase(this@MainActivity)
+					db.safeDbCall("registered_host.delete", Unit) {
+						db.registeredHostDao().delete(registeredHost)
+					}
+				}
+		}
+		return issue
+	}
+
+	private fun validateBeforeConnect(host: DisplayHost): String? =
+		invalidStoredHost(host)
+			?: invalidVideoProfile()
+			?: PsnAccount.accountIssue(this)
+			?: ControlLayoutStore(this).validateStored()
+
 	private fun hostTriggered(host: DisplayHost)
 	{
 		val registeredHost = host.registeredHost
-		if(registeredHost != null)
+		if(registeredHost == null)
 		{
-			fun connect() {
-				val connectInfo = ConnectInfo(host.isPS5, host.host, registeredHost.rpRegistKey, registeredHost.rpKey, Preferences(this).videoProfile)
-				Intent(this, StreamActivity::class.java).let {
-					it.putExtra(StreamActivity.EXTRA_CONNECT_INFO, connectInfo)
-					startActivity(it)
-				}
-			}
-
-			if(host is DiscoveredDisplayHost && host.discoveredHost.state == DiscoveryHost.State.STANDBY)
-			{
-				MaterialAlertDialogBuilder(this)
-					.setMessage(R.string.alert_message_standby_wakeup)
-					.setPositiveButton(R.string.action_wakeup) { _, _ ->
-						wakeupHost(host)
-					}
-					.setNeutralButton(R.string.action_connect_immediately) { _, _ ->
-						connect()
-					}
-					.setNegativeButton(R.string.action_connect_cancel_connect) { _, _ -> }
-					.create()
-					.show()
-			}
-			else
-				connect()
+			startRegistration(host)
+			return
 		}
-		else
+
+		val issue = validateBeforeConnect(host)
+		if(issue != null)
 		{
-			Intent(this, RegistActivity::class.java).let {
-				it.putExtra(RegistActivity.EXTRA_HOST, host.host)
-				it.putExtra(RegistActivity.EXTRA_BROADCAST, false)
-				if(host is ManualDisplayHost)
-					it.putExtra(RegistActivity.EXTRA_ASSIGN_MANUAL_HOST_ID, host.manualHost.id)
+			startRegistration(host)
+			return
+		}
+
+		fun connect() {
+			val connectInfo = ConnectInfo(host.isPS5, host.host, registeredHost.rpRegistKey, registeredHost.rpKey, Preferences(this).videoProfile)
+			Intent(this, StreamActivity::class.java).let {
+				it.putExtra(StreamActivity.EXTRA_CONNECT_INFO, connectInfo)
 				startActivity(it)
 			}
 		}
+
+		if(host is DiscoveredDisplayHost && host.discoveredHost.state == DiscoveryHost.State.STANDBY)
+		{
+			MaterialAlertDialogBuilder(this)
+				.setMessage(R.string.alert_message_standby_wakeup)
+				.setPositiveButton(R.string.action_wakeup) { _, _ ->
+					wakeupHost(host)
+				}
+				.setNeutralButton(R.string.action_connect_immediately) { _, _ ->
+					connect()
+				}
+				.setNegativeButton(R.string.action_connect_cancel_connect) { _, _ -> }
+				.create()
+				.show()
+		}
+		else
+			connect()
 	}
 
 	private fun wakeupHost(host: DisplayHost)
 	{
 		val registeredHost = host.registeredHost ?: return
+		if(invalidStoredHost(host) != null)
+		{
+			startRegistration(host)
+			return
+		}
 		viewModel.discoveryManager.sendWakeup(host.host, registeredHost.rpRegistKey, registeredHost.target.isPS5)
 	}
 

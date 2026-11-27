@@ -23,11 +23,14 @@ import androidx.lifecycle.*
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.metallic.chiaki.R
 import com.metallic.chiaki.common.Preferences
+import com.metallic.chiaki.common.SavedDataValidator
 import com.metallic.chiaki.common.ext.viewModelFactory
 import com.metallic.chiaki.databinding.ActivityStreamBinding
 import com.metallic.chiaki.lib.ConnectInfo
 import com.metallic.chiaki.lib.ConnectVideoProfile
+import com.metallic.chiaki.regist.PsnAccount
 import com.metallic.chiaki.session.*
+import com.metallic.chiaki.touchcontrols.ControlLayoutStore
 import com.metallic.chiaki.touchcontrols.DefaultTouchControlsFragment
 import com.metallic.chiaki.touchcontrols.TouchControlsFragment
 import com.metallic.chiaki.touchcontrols.TouchpadOnlyFragment
@@ -64,6 +67,22 @@ class StreamActivity : AppCompatActivity()
 		if(connectInfo == null)
 		{
 			finish()
+			return
+		}
+
+		SavedDataValidator.initialize(applicationContext)
+		val validationIssue = SavedDataValidator.connectInfoIssue(connectInfo)
+			?: PsnAccount.accountIssue(this)
+			?: ControlLayoutStore(this).validateStored()
+		if(validationIssue != null)
+		{
+			SavedDataValidator.logFailure(validationIssue)
+			SavedDataValidator.warn()
+			MaterialAlertDialogBuilder(this)
+				.setMessage(R.string.saved_data_invalid_warning)
+				.setPositiveButton(android.R.string.ok) { _, _ -> finish() }
+				.setOnCancelListener { finish() }
+				.show()
 			return
 		}
 

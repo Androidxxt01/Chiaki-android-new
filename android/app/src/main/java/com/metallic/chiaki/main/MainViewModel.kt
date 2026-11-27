@@ -25,8 +25,8 @@ class MainViewModel(val database: AppDatabase, val preferences: Preferences): Vi
 
 	val displayHosts by lazy {
 		combine(
-			database.manualHostDao().getAll(),
-			database.registeredHostDao().getAll(),
+			database.manualHostDao().getAll().safeDbFlow("manual_host.getAll", emptyList<ManualHost>()),
+			database.registeredHostDao().getAll().safeDbFlow("registered_host.getAll", emptyList<RegisteredHost>()),
 			discoveryManager.discoveredHosts
 		) { manualHosts, registeredHosts, discoveredHosts ->
 			val macRegisteredHosts = registeredHosts.associateBy { it.serverMac }

@@ -11,6 +11,7 @@ import androidx.lifecycle.viewModelScope
 import com.metallic.chiaki.common.AppDatabase
 import com.metallic.chiaki.common.MacAddress
 import com.metallic.chiaki.common.RegisteredHost
+import com.metallic.chiaki.common.safeDbCall
 import com.metallic.chiaki.lib.*
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
@@ -78,7 +79,9 @@ class RegistExecuteViewModel(val database: AppDatabase): ViewModel()
 		this.host = host
 		viewModelScope.launch {
 			val existing = withContext(Dispatchers.IO) {
-				database.registeredHostDao().getByMac(MacAddress(host.serverMac))
+				database.safeDbCall("registered_host.getByMac", null as RegisteredHost?) {
+					database.registeredHostDao().getByMac(MacAddress(host.serverMac))
+				}
 			}
 			if(existing != null)
 			{

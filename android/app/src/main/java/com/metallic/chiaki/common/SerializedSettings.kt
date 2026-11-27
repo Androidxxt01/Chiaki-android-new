@@ -68,8 +68,12 @@ data class SerializedSettings(
 	{
 		suspend fun fromDatabase(db: AppDatabase): SerializedSettings
 		{
-			val registeredHosts = db.registeredHostDao().getAll().first()
-			val manualHosts = db.manualHostDao().getAll().first()
+			val registeredHosts = db.safeDbCall("registered_host.getAll", emptyList<RegisteredHost>()) {
+				db.registeredHostDao().getAll().first()
+			}
+			val manualHosts = db.safeDbCall("manual_host.getAll", emptyList<ManualHost>()) {
+				db.manualHostDao().getAll().first()
+			}
 			return SerializedSettings(
 				registeredHosts.map { SerializedRegisteredHost(it) },
 				manualHosts.map { manualHost ->
